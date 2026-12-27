@@ -444,6 +444,7 @@ private:
 class Panel : public QWidget {
     QComboBox *channel = new QComboBox;
     CurveView *curve = new CurveView;
+    Points stored[4] = {parsePoints(""), parsePoints(""), parsePoints(""), parsePoints("")};
     QComboBox *list = new QComboBox;
     Wheel *wheels[4];
     QSlider *masters[4];
@@ -474,8 +475,17 @@ class Panel : public QWidget {
         write(k + "_g", -q * x - y / 2);
         write(k + "_b", q * x - y / 2);
     }
+    void showCurve()
+    {
+        const QColor colors[4] = {Qt::white, QColor(255, 80, 80), QColor(80, 220, 100),
+                                  QColor(90, 140, 255)};
+        curve->color = colors[channel->currentIndex()];
+        curve->pts = stored[channel->currentIndex()];
+        curve->update();
+    }
     void writeCurve()
     {
+        stored[channel->currentIndex()] = curve->pts;
         obs_source_t *src = current();
         if (!src)
             return;
@@ -487,6 +497,11 @@ class Panel : public QWidget {
         obs_source_update(src, d);
         obs_data_release(d);
         obs_source_release(src);
+    }
+    void resetSliders(int first, int last)
+    {
+        for (int i = first; i < last; i++)
+            sliders[i]->setValue(qRound(GLOBALS[i].def * 1000));
     }
     void load()
     {
@@ -509,11 +524,9 @@ class Panel : public QWidget {
         for (int i = 0; i < 16; i++)
             sliders[i]->setValue(qRound(obs_data_get_double(s, GLOBALS[i].key) * 1000));
         loading = false;
-        const QColor colors[4] = {Qt::white, QColor(255, 80, 80), QColor(80, 220, 100),
-                                  QColor(90, 140, 255)};
-        curve->color = colors[channel->currentIndex()];
-        curve->pts = parsePoints(obs_data_get_string(s, CKEY[channel->currentIndex()]));
-        curve->update();
+        for (int i = 0; i < 4; i++)
+            stored[i] = parsePoints(obs_data_get_string(s, CKEY[i]));
+        showCurve();
         obs_data_release(s);
         obs_source_release(src);
     }
@@ -522,7 +535,7 @@ public:
     void refresh()
     {
         list->clear();
-        obs_enum_sources([](void *param, obs_source_t *src) {
+        auto find = [](void *param, obs_source_t *src) {
             obs_source_enum_filters(src, [](obs_source_t *parent, obs_source_t *child, void *box) {
                 if (std::string(obs_source_get_unversioned_id(child)) == ID)
                     static_cast<QComboBox *>(box)->addItem(
@@ -530,7 +543,9 @@ public:
                         QString::fromUtf8(obs_source_get_uuid(child)));
             }, param);
             return true;
-        }, list);
+        };
+        obs_enum_sources(find, list); /* cámaras y demás fuentes */
+        obs_enum_scenes(find, list);  /* escenas */
         load();
     }
     Panel()
@@ -557,6 +572,14 @@ public:
             grid->addWidget(new QLabel(titles[i]), 0, i, Qt::AlignCenter);
             grid->addWidget(wheels[i], 1, i, Qt::AlignCenter);
             grid->addWidget(masters[i], 2, i);
+            auto *resetWheel = new QPushButton("Restablecer");
+            grid->addWidget(resetWheel, 3, i);
+            connect(resetWheel, &QPushButton::clicked, this, [this, i] {
+                wheels[i]->x = wheels[i]->y = 0;
+                wheels[i]->update();
+                writeWheel(i);
+                masters[i]->setValue(0);
+            });
         }
         root->addLayout(grid);
 
@@ -574,17 +597,23 @@ public:
         root->addLayout(form);
 
         channel->addItems({"Curva maestra (RGB)", "Curva roja", "Curva verde", "Curva azul"});
-        auto *reset = new QPushButton("Reiniciar curva");
+        auto *reset = new QPushButton("Restablecer esta curva");
         root->addWidget(channel);
         root->addWidget(curve, 0, Qt::AlignCenter);
         root->addWidget(reset);
         curve->changed = [this] { writeCurve(); };
-        connect(channel, &QComboBox::activated, this, [this] { load(); });
+        connect(channel, &QComboBox::currentIndexChanged, this, [this] { showCurve(); });
         connect(reset, &QPushButton::clicked, this, [this] {
             curve->pts = parsePoints("");
             curve->update();
             writeCurve();
         });
+        auto *resetBasic = new QPushButton("Restablecer ajustes");
+        form->addRow(resetBasic);
+        connect(resetBasic, &QPushButton::clicked, this, [this] { resetSliders(0, 7); });
+        auto *resetEffects = new QPushButton("Restablecer efectos");
+        effects->addRow(resetEffects);
+        connect(resetEffects, &QPushButton::clicked, this, [this] { resetSliders(7, 16); });
         root->addWidget(box);
         root->addStretch();
     }
